@@ -1452,17 +1452,22 @@ async function editor(id) {
     const story = optionen.funktionen.postiz
       ? el("label", { class: "zeile" }, el("input", { type: "checkbox", checked: Boolean(e.story), onchange: (ev) => setze("story", ev.target.checked) }), "📱 Beim Posten auch als Story auf Instagram/Facebook")
       : null;
+    const ganzesBild = istVideo
+      ? el("label", { class: "zeile" }, el("input", { type: "checkbox", checked: Boolean(e.hochkantGanzesBild),
+        onchange: (ev) => setze("hochkantGanzesBild", ev.target.checked) }), "In der zusätzlichen 9:16-Fassung das ganze Bild zeigen")
+      : null;
     const hinweis = el("p", { class: "leise" });
     const aktualisieren = () => {
       const schon = schonHochkant();
       if (hochkant) hochkant.hidden = schon;
+      if (ganzesBild) ganzesBild.hidden = schon || !(e.hochkant || e.story);
       hinweis.textContent = schon ? "" : istVideo
-        ? "Das Querformat landet dann mittig auf einer unscharfen Kopie, Logo darüber, Bauchbinde im Bild, Untertitel darunter."
+        ? (e.hochkant || e.story ? "Bei unsicheren Ausschnitten bleibt das ganze Bild auf unscharfem Hintergrund sichtbar." : "")
         : e.story ? "Für die Story baue ich dasselbe Sharepic zusätzlich in 9:16." : "";
     };
     beiAenderung.push(aktualisieren);
     aktualisieren();
-    return [hochkant, story, hinweis].filter(Boolean);
+    return [hochkant, story, ganzesBild, hinweis].filter(Boolean);
   }
 
   function tonBereich() {
@@ -1499,10 +1504,11 @@ async function editor(id) {
           el("button", { type: "button", class: "zweit klein", onclick: () => { setzeTon({ musik: null }); aufbauen(); } }, "Musik entfernen")),
       ]
       : [el("p", {}, el("label", { for: "musik-datei", class: "knopf zweit klein", tabindex: "0" }, "🎵 Musik hinzufügen"))];
-    return el("details", { open: Boolean(m) || t().rauschen },
+    return el("details", { open: Boolean(m) || t().rauschen || t().kanaele },
       el("summary", {}, "Ton"),
       el("label", { class: "zeile" }, el("input", { type: "checkbox", checked: t().angleichen !== false, onchange: (ev) => setzeTon({ angleichen: ev.target.checked }) }), "Lautstärke angleichen (wie Instagram & Co. es erwarten)"),
-      el("label", { class: "zeile" }, el("input", { type: "checkbox", checked: Boolean(t().rauschen), onchange: (ev) => setzeTon({ rauschen: ev.target.checked }) }), "Rauschminderung (Wind, Rauschen)"),
+      el("label", { class: "zeile" }, el("input", { type: "checkbox", checked: Boolean(t().rauschen), onchange: (ev) => setzeTon({ rauschen: ev.target.checked }) }), "Sprache behutsam verbessern"),
+      el("label", { class: "zeile" }, el("input", { type: "checkbox", checked: Boolean(t().kanaele), onchange: (ev) => setzeTon({ kanaele: ev.target.checked }) }), "Stumme Stereoseite reparieren"),
       el("p", { class: "leise" }, "Lautstärke einzelner Stellen und Stummschalten: oben im Schnitt den Teil auswählen."),
       ...musikTeile, datei, fehler,
       el("p", { class: "leise" }, "Nur Musik verwenden, die ihr nutzen dürft (z. B. GEMA-frei oder eigene)."));
@@ -1734,7 +1740,8 @@ async function editor(id) {
       teile.push(...designWahl(), ...logoBereich.block, ...fotoBereich());
     } else {
       teile.push(...auswahl("format", optionen.formate.map((f) => [f.id, f.titel]), "Format"));
-      teile.push(...auswahl("anpassen", [["rand", "mit unscharfem Rand auffüllen"], ["zuschneiden", "zuschneiden"]], "Passt nicht genau?"));
+      teile.push(...auswahl("anpassen", [["rand", "mit unscharfem Rand auffüllen"], ["zuschneiden", "mittig zuschneiden"],
+        ["auto", "automatischer Ausschnitt bei 9:16"]], "Passt nicht genau?"));
       teile.push(...fassungBereich());
       teile.push(...designWahl(), ...logoBereich.block);
       teile.push(untertitelBereich(), tonBereich(), bauchbindeBereich(),

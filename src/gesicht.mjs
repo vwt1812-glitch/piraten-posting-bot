@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gesichterImAusschnitt } from "./hochkant-ausschnitt.mjs";
 import { ausfuehren } from "./video.mjs";
 import { UNTERTITEL_LAGEN, untertitelGroesse } from "./untertitel.mjs";
 
@@ -22,10 +23,10 @@ export const POSITION_HOCHKANT = 0.33;
  * @returns {Promise<{bilder:number, gesichter:{t:number,x:number,y:number,w:number,h:number}[]}|null>}
  *   null, wenn OpenCV fehlt oder etwas schiefgeht – die Gesichtssuche ist nur eine Hilfe
  */
-export async function gesichtSuchen(video, { python }) {
+export async function gesichtSuchen(video, { python }, ausschnitt = false) {
   if (!python || !fs.existsSync(python)) return null;
   try {
-    return JSON.parse(await ausfuehren(python, [SKRIPT, video]));
+    return JSON.parse(await ausfuehren(python, [SKRIPT, video, ...(ausschnitt ? ["24", "--alle", "--dicht"] : [])]));
   } catch (e) {
     console.error("Gesichtssuche:", e.message);
     return null;
@@ -105,7 +106,8 @@ export function lageFuer({ e, quellen, masse }) {
   const funde = mit.length
     ? {
         bilder: mit.reduce((n, q) => n + q.funde.bilder, 0),
-        gesichter: mit.flatMap((q) => q.funde.gesichter.map((g) => aufZielflaeche(g, q.quelle, masse, e.anpassen))),
+        gesichter: mit.flatMap((q) => q.ausschnitt ? gesichterImAusschnitt(q.funde.gesichter, q.quelle, q.ausschnitt, masse)
+          : q.funde.gesichter.map((g) => aufZielflaeche(g, q.quelle, masse, e.anpassen))),
       }
     : null;
   const logoOben = e.logo !== "kein" && !String(e.logoPosition).includes("unten");

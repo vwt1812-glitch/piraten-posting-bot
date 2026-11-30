@@ -305,10 +305,12 @@ async function knopf(ereignis) {
       return menuZeigen(a, M.formatMenu(a));
     case "f":
       return aendern(a.art === "video" ? { format: wertRest } : { sharepicFormat: wertRest });
-    case "anpassen":
-      Object.assign(e, { anpassen: e.anpassen === "zuschneiden" ? "rand" : "zuschneiden" });
+    case "anpassen": {
+      const modi = ["rand", "zuschneiden", ...(e.format === "9:16" ? ["auto"] : [])];
+      e.anpassen = modi[(modi.indexOf(e.anpassen) + 1) % modi.length];
       auftraege.aendern(a.id, { e, geaendert: true });
       return menuZeigen(a, M.formatMenu(a));
+    }
 
     case "untertitel":
       return menuZeigen(a, M.untertitelMenu(a, ctx));
@@ -346,10 +348,12 @@ async function knopf(ereignis) {
       return;
     }
 
+    case "hkb":
     case "hk":
-      Object.assign(e, { hochkant: !e.hochkant });
+      if (aktion === "hkb") e.hochkantGanzesBild = !e.hochkantGanzesBild;
+      else e.hochkant = !e.hochkant;
       auftraege.aendern(a.id, { e, geaendert: true });
-      return menuZeigen(a, M.gestaltungMenu(a, ctx));
+      return menuZeigen(a, aktion === "hkb" ? M.formatMenu(a) : M.gestaltungMenu(a, ctx));
     case "st": {
       // Story: Ist schon eine passende 9:16-Fassung da (oder das Video selbst 9:16), geht es ohne Neubau
       Object.assign(e, { story: !e.story });
@@ -367,12 +371,14 @@ async function knopf(ereignis) {
       return menuZeigen(a, M.tonMenu(a));
     case "ta":
     case "tr":
+    case "tk":
     case "tm":
     case "td":
     case "tx": {
       const ton = { angleichen: true, rauschen: false, musik: null, ...(e.ton ?? {}) };
       if (aktion === "ta") ton.angleichen = ton.angleichen === false;
       if (aktion === "tr") ton.rauschen = !ton.rauschen;
+      if (aktion === "tk") ton.kanaele = !ton.kanaele;
       if (aktion === "tx") ton.musik = null;
       if (aktion === "td" && ton.musik) ton.musik = { ...ton.musik, ducking: ton.musik.ducking === false };
       if (aktion === "tm" && ton.musik) {

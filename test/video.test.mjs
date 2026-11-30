@@ -129,7 +129,7 @@ test("Ton: Lautstärke je Teil, Blenden am Schnitt, Rauschminderung, Musik mit D
     schema: farbschema("weiss-schwarz-orange"), logo: null, ass: null, fontsDir: "/x", zeiten: ZEITEN, video: VIDEO,
   });
   const g = args[args.indexOf("-filter_complex") + 1];
-  assert.match(g, /\[geschnitten\]afftdn/);
+  assert.match(g, /\[geschnitten\]highpass=f=70,afftdn=nr=4.*acompressor/);
   assert.match(g, /atrim=start=1\.000,asetpts=PTS-STARTPTS,atrim=0:5\.000.*volume=0\.3/);
   assert.match(g, /sidechaincompress/);
   assert.match(g, /loudnorm=I=-16/);
@@ -273,3 +273,54 @@ test("Logo „glas“ im Video: Grund hinter der Fläche dunkler, Rest unveränd
   assert.ok(hell(30, 22) < 170, `Glas dunkelt ab: ${hell(30, 22)}`); // Rand der Fläche, neben dem Logo
   assert.ok(hell(600, 300) > 220, "Rest bleibt hell");
 });
+
+test("9:16-Ausschnitt folgt dem Motiv nach einem Schnitt und zeigt bei Unsicherheit wieder den Rand",
+  { skip: !ffmpeg && "ffmpeg fehlt" }, async (t) => {
+    const ordner = fs.mkdtempSync(path.join(os.tmpdir(), "ppb-crop-"));
+    t.after(() => fs.rmSync(ordner, { recursive: true, force: true }));
+    const datei = path.join(ordner, "quer.mp4"), ausgabe = path.join(ordner, "hoch.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
+      "color=red:s=320x180:d=2,drawbox=x=160:y=0:w=160:h=180:color=blue:t=fill",
+      "-c:v", "libx264", datei]);
+    const ausschnitt = {
+      x: 0, y: 0, breite: 102, hoehe: 180, bereiche: [{ ab: 0, bis: 1.4 }],
+      punkte: [{ t: 0, x: 0 }, { t: 0.9, x: 200 }],
+    };
+    await rendern({
+      teile: [{ datei, quelle: await untersuche(datei), von: 0.3, bis: 2, ausschnitt }],
+      ausgabe, e: { ...EINST, anpassen: "auto", titelkarte: null, abspannAn: false, bauchbindeAn: false, ton: { angleichen: false } },
+      zeiten: ZEITEN, video: VIDEO,
+    });
+    const farbe = (zeit, y) => execFileSync("ffmpeg", ["-v", "error", "-ss", zeit, "-i", ausgabe,
+      "-vf", `crop=2:2:540:${y},format=rgb24`, "-frames:v", "1", "-f", "rawvideo", "pipe:1"]);
+    const frueh = farbe("0.1", 200), spaet = farbe("0.85", 200);
+    const rand = farbe("1.45", 200), mitte = farbe("1.45", 940);
+    assert.ok(frueh[0] > frueh[2] + 100);
+    assert.ok(spaet[2] > spaet[0] + 100);
+    assert.notDeepEqual(rand, mitte);
+  });
+
+test("Audiotuning repariert eine stumme Stereoseite und misst den geschnittenen Ton",
+  { skip: !ffmpeg && "ffmpeg fehlt" }, async (t) => {
+    const ordner = fs.mkdtempSync(path.join(os.tmpdir(), "ppb-ton-"));
+    t.after(() => fs.rmSync(ordner, { recursive: true, force: true }));
+    const datei = path.join(ordner, "ton.mp4"), ausgabe = path.join(ordner, "fertig.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=s=320x180:d=2",
+      "-f", "lavfi", "-i", "aevalsrc=0.1*sin(2*PI*440*t)|0:d=2", "-c:v", "libx264", "-c:a", "aac", datei]);
+    const tonAnalysen = new Map();
+    await rendern({
+      teile: [{ datei, quelle: await untersuche(datei), von: 0.2, bis: 1.4 }], ausgabe, tonAnalysen,
+      e: { ...EINST, format: "original", titelkarte: null, abspannAn: false, bauchbindeAn: false,
+        ton: { kanaele: true, rauschen: true, angleichen: true } },
+      zeiten: ZEITEN, video: VIDEO,
+    });
+    assert.equal(tonAnalysen.get(datei), "pan=stereo|c0=c0|c1=c0,");
+    assert.match(tonAnalysen.get("lautnorm"), /measured_I=-[\d.]+.*linear=true/);
+    const pcm = execFileSync("ffmpeg", ["-v", "error", "-i", ausgabe, "-vn", "-f", "s16le", "pipe:1"]);
+    let links = 0, rechts = 0;
+    for (let i = 0; i + 3 < pcm.length; i += 4) {
+      links += Math.abs(pcm.readInt16LE(i));
+      rechts += Math.abs(pcm.readInt16LE(i + 2));
+    }
+    assert.ok(links > 0 && Math.abs(links - rechts) / links < 0.05);
+  });
