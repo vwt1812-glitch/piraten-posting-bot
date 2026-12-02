@@ -71,7 +71,7 @@ test("Einstellungen aus dem Browser: nur Bekanntes, keine Dateipfade", () => {
   const e = bereinigen({
     design: "pink", logo: "laender/bayern", format: "../../etc", bild: "/etc/passwd", claim: "x".repeat(1000), untertitel: "ja",
     titelkarte: { art: "bild", bild: "/etc/shadow" }, abspann: { art: "text", claim: "piraten.de", bild: "/etc/passwd" }, boese: 1,
-    ton: { angleichen: false, rauschen: true, musik: { datei: "/etc/passwd", lautstaerke: 5, ab: 999, ducking: false } },
+    ton: { angleichen: false, rauschen: true, kanaele: true, musik: { datei: "/etc/passwd", lautstaerke: 5, ab: 999, ducking: false } },
   }, alt, ppicng);
   assert.equal(e.design, "weiss-schwarz-orange");
   assert.equal(e.logo, "laender/bayern");
@@ -82,7 +82,7 @@ test("Einstellungen aus dem Browser: nur Bekanntes, keine Dateipfade", () => {
   assert.deepEqual(e.titelkarte, { bild: "/daten/karte.png" });
   assert.deepEqual(e.abspann, { claim: "piraten.de", text: "" });
   assert.equal("boese" in e, false);
-  assert.deepEqual(e.ton, { angleichen: false, rauschen: true, musik: { datei: "/daten/musik.mp3", name: "m.mp3", dauer: 60, lautstaerke: 1, ducking: false, ab: 59 } });
+  assert.deepEqual(e.ton, { angleichen: false, rauschen: true, kanaele: true, musik: { datei: "/daten/musik.mp3", name: "m.mp3", dauer: 60, lautstaerke: 1, ducking: false, ab: 59 } });
   assert.equal(bereinigen({ ton: { musik: null } }, alt, ppicng).ton.musik, null);
   assert.equal(bereinigen({ logo: "gibt/esnicht" }, alt, ppicng).logo, "common/piraten");
   assert.equal(bereinigen({ titelkarte: null }, alt, ppicng).titelkarte, null);

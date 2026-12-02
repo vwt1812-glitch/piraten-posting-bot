@@ -99,12 +99,13 @@ export function bereinigen(neu, alt, ppicng) {
   e.logoPosition = aus(neu.logoPosition, ["oben-links", "oben-rechts", "unten-links", "unten-rechts"], alt.logoPosition);
   e.format = aus(neu.format, Object.keys(FORMATE), alt.format);
   e.sharepicFormat = aus(neu.sharepicFormat, SHAREPIC_FORMATE, alt.sharepicFormat);
-  e.anpassen = aus(neu.anpassen, ["rand", "zuschneiden"], alt.anpassen);
+  e.anpassen = aus(neu.anpassen, ["rand", "zuschneiden", "auto"], alt.anpassen);
   e.untertitel = jaNein(neu.untertitel, alt.untertitel);
   e.untertitelStil = aus(neu.untertitelStil, ["box", "rand"], alt.untertitelStil);
   e.untertitelLage = aus(neu.untertitelLage, Object.keys(LAGEN), alt.untertitelLage);
   e.bildStil = aus(neu.bildStil, Object.keys(BILDSTILE), alt.bildStil);
   e.hochkant = jaNein(neu.hochkant, alt.hochkant ?? false);
+  e.hochkantGanzesBild = jaNein(neu.hochkantGanzesBild, alt.hochkantGanzesBild ?? false);
   e.story = jaNein(neu.story, alt.story ?? false);
   e.claim = textFeld(neu.claim, 300, alt.claim);
   e.text = textFeld(neu.text, 800, alt.text);
@@ -122,7 +123,7 @@ export function bereinigen(neu, alt, ppicng) {
   if (neu.ton && typeof neu.ton === "object") {
     const altTon = alt.ton ?? {};
     const zahl = (wert, min, max, standard) => (Number.isFinite(Number(wert)) ? Math.max(min, Math.min(max, Number(wert))) : standard);
-    e.ton = { angleichen: jaNein(neu.ton.angleichen, altTon.angleichen ?? true), rauschen: jaNein(neu.ton.rauschen, altTon.rauschen ?? false), musik: altTon.musik ?? null };
+    e.ton = { angleichen: jaNein(neu.ton.angleichen, altTon.angleichen ?? true), rauschen: jaNein(neu.ton.rauschen, altTon.rauschen ?? false), kanaele: jaNein(neu.ton.kanaele, altTon.kanaele ?? false), musik: altTon.musik ?? null };
     // Musikdatei bleibt die vom Server; aus dem Browser nur Lautstärke, Ducking, Startpunkt – oder entfernen
     if (neu.ton.musik === null) e.ton.musik = null;
     else if (e.ton.musik && neu.ton.musik && typeof neu.ton.musik === "object") {

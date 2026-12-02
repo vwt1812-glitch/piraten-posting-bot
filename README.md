@@ -116,11 +116,12 @@ Logo und Bauchbinde in **einem** ffmpeg-Durchgang, damit der Pi nur einmal encod
   blendet am Anfang ein und am Ende aus, Lautstärke und Startpunkt im Stück sind einstellbar. Mit **„Leiser, wenn
   gesprochen wird“** (Ducking) geht sie automatisch zurück, sobald jemand redet. Im Player hört man sie zur
   Kontrolle mit, das Ducking erst im fertigen Video. Bitte nur Musik verwenden, die ihr nutzen dürft.
-- **Lautstärke angleichen** (Standard an, `TON_ANGLEICHEN`): bringt das Video auf -16 LUFS, das Niveau, das
-  Instagram, TikTok & Co. erwarten – leise Handyaufnahmen werden lauter, laute nicht übersteuert.
-- **Rauschminderung** (`TON_RAUSCHMINDERUNG`): dämpft Wind und gleichmäßiges Rauschen.
-- Auch im Chat: 🎨 Gestaltung → 🔊 Ton – angleichen, Rauschminderung, Musik als Audiodatei schicken,
-  Musiklautstärke (leise/mittel/laut), Ducking.
+- **Lautstärke angleichen** (Standard an, `TON_ANGLEICHEN`): misst den geschnittenen Ton inklusive einer
+  etwaigen Musikmischung und normalisiert in zwei Durchläufen auf −16 LUFS.
+- **Sprache behutsam verbessern** (`TON_RAUSCHMINDERUNG`): dämpft Rauschen und gleicht Pegelspitzen sanft aus.
+- **Stumme Stereoseite reparieren** (optional): Prüft jede verwendete Tonquelle und kopiert bei einer nahezu
+  stummen Stereoseite die hörbare Seite auf beide Kanäle.
+- Im Chat stehen die Optionen unter 🎨 Gestaltung → 🔊 Ton. Dort lassen sich auch Musik, Lautstärke und Ducking einstellen.
 
 ### Anmeldung und Sicherheit
 
@@ -184,10 +185,13 @@ Aufnahme. `pi/install.sh` richtet Python mit OpenCV in `.venv` ein; fehlt es, bl
 
 Querformat-Videos laufen auf X, Mastodon, Bluesky oder Facebook gut, auf Instagram und TikTok braucht es Hochformat.
 Mit **📲 9:16 für Insta** (im Bot unter 🎨 Gestaltung, im Browser unter „Fassungen“) baut der Bot zusätzlich eine
-9:16-Fassung: das Video in voller Breite, darüber und darunter eine unscharfe Kopie. In diesem Rand sitzt das Logo
-über dem Bild, die Untertitel stehen darunter („📍 Lage: direkt unter dem Bild“) und die Bauchbinde bleibt im Bild – so
-verdeckt nichts das Gesicht. Beim Posten über Postiz bekommen nur die Hochformat-Netzwerke (`HOCHKANT_NETZE`,
-Standard Instagram und TikTok) die 9:16-Fassung, alle anderen das Original.
+9:16-Fassung. Der Bot prüft Querformat-Clips lokal mit OpenCV. Bei sicher erkannten Gesichtern setzt er
+einen festen Ausschnitt oder führt ihn bei ruhiger Bewegung nach. Bei unsicheren Stellen zeigt er
+das ganze Bild auf unscharfem Hintergrund. Im Browser unter „Fassungen“ und im Chat unter „Gestaltung → Format“ lässt sich das ganze Bild
+für die komplette Zusatzfassung erzwingen. Für eine 9:16-Hauptfassung gibt es die Auswahl unter „Format“.
+Beim Posten über Postiz bekommen die Hochformat-Netzwerke (`HOCHKANT_NETZE`, standardmäßig Instagram
+und TikTok) die 9:16-Fassung, alle anderen das Hauptformat.
+
 
 **📱 Story** postet zusätzlich eine Instagram-Story – mit der 9:16-Fassung, bei Sharepics in 9:16 neu gesetzt. Beide
 Fassungen gibt es auch als Download. Übernommen aus dem

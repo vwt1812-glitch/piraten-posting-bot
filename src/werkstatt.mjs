@@ -14,6 +14,7 @@ import { transkribiere } from "./whisper.mjs";
 import { parseSrt, formatSrt, zuAss, volltext, wendeKorrekturenAn, alsListe, wendeBearbeitungAn } from "./untertitel.mjs";
 import { ganzerClip, schnittCues, cuesZurueck, schnittDauer, imClip, tonAusSchnitt, tonspurPruefen, tonCues, cuesZurueckTon, versatzFinden } from "./schnitt.mjs";
 import { captionVorschlag } from "./caption.mjs";
+import { AUSSCHNITT_VERSION, hochkantAusschnitt } from "./hochkant-ausschnitt.mjs";
 import { gesichtSuchen, lageFuer } from "./gesicht.mjs";
 import { Postiz, STORY, AnfragenZaehler, passendeKanaele, passtZu, findeKunde, kanaeleVonKunde, zeichenLimit, zeichenZahl } from "./postiz.mjs";
 
@@ -478,14 +479,42 @@ export class Werkstatt {
     return this.schnitt(a).map((t) => ({ ...t, datei: clips.get(t.clip).datei, quelle: clips.get(t.clip) }));
   }
 
+  async #videoTeile(a, e, schritt = () => {}) {
+    const teile = this.#teile(a);
+    if (e.format !== "9:16" || e.anpassen !== "auto" || !this.gesichtAktiv) return teile;
+    const erstellt = new Map();
+    for (const { quelle: clip } of teile) {
+      if (clip.breite <= clip.hoehe || erstellt.has(clip.id)) continue;
+      let funde = clip.ausschnittFunde;
+      if (clip.ausschnittVersion !== AUSSCHNITT_VERSION) {
+        await schritt("🙂 Prüfe den 9:16-Ausschnitt …");
+        funde = await gesichtSuchen(clip.datei, this.config.gesicht, true);
+        this.#clipAendern(a, clip.id, { ausschnittFunde: funde, ausschnittVersion: AUSSCHNITT_VERSION });
+      }
+      erstellt.set(clip.id, { funde, ausschnitt: hochkantAusschnitt(clip, funde, { links: 0.05, rechts: 0.88 }) });
+    }
+    return teile.map((t) => {
+      const info = erstellt.get(t.clip);
+      const a = info?.ausschnitt;
+      return a && (a.bereiche ?? [a]).some((b) => b.ab < t.bis && b.bis > t.von)
+        ? { ...t, ausschnitt: a, ausschnittFunde: info.funde } : t;
+    });
+  }
+
   /** Untertitel als ASS für das Zielformat, samt Lage (automatisch nach Gesicht oder gewählt). */
-  async #untertitel(a, e, schema, masse, ordner) {
-    const benutzt = new Set(this.schnitt(a).map((t) => t.clip));
-    const quellen = this.clips(a).filter((c) => benutzt.has(c.id)).map((c) => ({ funde: c.gesichter, quelle: c }));
+  async #untertitel(a, e, schema, masse, ordner, teile) {
+    const quellen = teile.map((t) => {
+      const daten = t.ausschnittFunde ?? t.quelle.gesichter;
+      const funde = daten && {
+        bilder: daten.zeiten?.filter((zeit) => zeit >= t.von && zeit < t.bis).length ?? daten.bilder,
+        gesichter: daten.gesichter.filter((g) => g.t >= t.von && g.t < t.bis),
+      };
+      return { funde, quelle: t.quelle, ausschnitt: t.ausschnitt };
+    });
     let lage = lageFuer({ e, quellen, masse });
     // Querformat mit Rand auf 9:16: Untertitel direkt unter dem Bild – dort verdecken sie kein Gesicht.
     // Eine von Hand gewählte Lage (oben/Mitte) geht vor.
-    const unterBild = ["auto", "unten"].includes(e.untertitelLage ?? "unten") ? positionUnterBild(bildBand(this.#teile(a), masse, e.anpassen), masse) : null;
+    const unterBild = ["auto", "unten"].includes(e.untertitelLage ?? "unten") ? positionUnterBild(bildBand(teile, masse, e.anpassen), masse) : null;
     if (unterBild) lage = { lage: "unter-bild", automatisch: true, hinweise: [] };
     const cues = e.untertitel ? this.ausgabeCues(a) : [];
     if (!cues.length) return { ass: null, lage };
@@ -522,18 +551,19 @@ export class Werkstatt {
   }
 
   /** Ein Video rendern (Haupt- oder 9:16-Fassung) samt kleiner Vorschau. */
-  async #videoRendern(a, e, { name, schritt }) {
+  async #videoRendern(a, e, { name, schritt, tonAnalysen }) {
     const { schema, logo } = this.#design(e);
     const ordner = name === "fertig" ? a.ordner : path.join(a.ordner, name);
     await fsp.mkdir(ordner, { recursive: true });
     const masse = zielMasse(e.format, this.ersterClip(a));
-    const { ass, lage } = await this.#untertitel(a, e, schema, masse, ordner);
+    const teile = await this.#videoTeile(a, e, schritt);
+    const { ass, lage } = await this.#untertitel(a, e, schema, masse, ordner, teile);
     const ausgabe = path.join(a.ordner, `${name}.mp4`);
     await schritt(name === "fertig"
       ? `🎬 Baue das Video (${Math.round(schnittDauer(this.schnitt(a)))} s) …`
       : "📲 Baue die 9:16-Fassung für Instagram/TikTok …");
     const fertig = await rendern({
-      teile: this.#teile(a), ausgabe, tonspur: this.tonspur(a), tonquellen: new Map(this.tonquellen(a).map((q) => [q.id, q])), e: { ...e, untertitelLage: lage.lage }, schema, logo, ass,
+      teile, ausgabe, tonAnalysen, tonspur: this.tonspur(a), tonquellen: new Map(this.tonquellen(a).map((q) => [q.id, q])), e: { ...e, untertitelLage: lage.lage }, schema, logo, ass,
       fontsDir: path.dirname(this.ppicng.schriften.fett), zeiten: this.config.zeiten, video: this.config.video,
     });
     const klein = path.join(a.ordner, `vorschau${name === "fertig" ? "" : `-${name}`}.mp4`);
@@ -559,10 +589,11 @@ export class Werkstatt {
     } else {
       await schritt(`🎬 Baue das Video${this.wartend > 1 ? ` (in der Warteschlange: ${this.wartend - 1} vor dir)` : ""} …`);
       if (a.e.untertitel) await this.untertitelErkennen(a, schritt);
-      const haupt = await this.#videoRendern(a, a.e, { name: "fertig", schritt });
+      const tonAnalysen = new Map();
+      const haupt = await this.#videoRendern(a, a.e, { name: "fertig", schritt, tonAnalysen });
       if (this.brauchtZweitfassung(a)) {
-        // Querformat mit unscharfem Rand auf 9:16 – Logo, Bauchbinde und Untertitel am Bild ausgerichtet
-        const hoch = await this.#videoRendern(a, { ...a.e, format: "9:16", anpassen: "rand" }, { name: "fertig-916", schritt });
+        const anpassen = a.e.hochkantGanzesBild ? "rand" : "auto";
+        const hoch = await this.#videoRendern(a, { ...a.e, format: "9:16", anpassen }, { name: "fertig-916", schritt, tonAnalysen });
         Object.assign(zurueck, { hochkantDatei: hoch.ausgabe, hochkantVorschau: hoch.klein, hochkantMasse: hoch.masse });
       }
       await schritt("📦 Fast fertig …");
@@ -587,11 +618,11 @@ export class Werkstatt {
     const ordner = path.join(a.ordner, "standbild");
     await fsp.mkdir(ordner, { recursive: true });
     const masse = zielMasse(e.format, this.ersterClip(a));
-    const { ass, lage } = await this.#untertitel(a, e, schema, masse, ordner);
+    const teile = await this.#videoTeile(a, e);
+    const { ass, lage } = await this.#untertitel(a, e, schema, masse, ordner, teile);
     const dauer = schnittDauer(this.schnitt(a));
     const sekunde = Math.min(Math.max(0, dauer - 0.1), Math.max(0, zeit ?? this.config.zeiten.bauchbindeStart + 1.2));
     // Nur die Teile bis zur gewünschten Stelle dekodieren
-    const teile = this.#teile(a);
     const ort = imClip(this.schnitt(a), sekunde);
     const bis = teile.slice(0, (ort?.index ?? 0) + 1);
     const ausgabe = path.join(ordner, "standbild.jpg");

@@ -5,12 +5,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { untertitelGroesse, untertitelPosition } from "./untertitel.mjs";
+import { ausschnittAktivFilter, ausschnittKommandos } from "./hochkant-ausschnitt.mjs";
 import { UEBERGAENGE, schnittDauer, tonLaenge } from "./schnitt.mjs";
 import { sharepic, logoPlakette, bauchbinde, eigenesBild, gerade, raender, logoLage, HELL_AB } from "./grafik.mjs";
 
 export { raender, logoLage };
 
-export function ausfuehren(befehl, args, { cwd, binaer = false } = {}) {
+export function ausfuehren(befehl, args, { cwd, binaer = false, stderr = false } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(befehl, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     const out = [];
@@ -21,7 +22,7 @@ export function ausfuehren(befehl, args, { cwd, binaer = false } = {}) {
     p.on("close", (code) => {
       if (code !== 0) return reject(new Error(`${befehl} ist fehlgeschlagen (Code ${code}):\n${err.trim().split("\n").slice(-6).join("\n")}`));
       const daten = Buffer.concat(out);
-      resolve(binaer ? daten : daten.toString());
+      resolve(stderr ? err : binaer ? daten : daten.toString());
     });
   });
 }
@@ -121,13 +122,24 @@ export function flaecheFilter(quelle, ziel, anpassen = "rand", kennung = "") {
     `${l("unscharf")}${l("vorne")}overlay=(W-w)/2:(H-h)/2,setsar=1`;
 }
 
+function ausschnittFilter(teil, masse, index) {
+  const a = teil.ausschnitt;
+  const { breite, hoehe } = masse;
+  const befehle = teil.ausschnittDatei ? `sendcmd=f=${teil.ausschnittDatei},` : "";
+  const crop = `${befehle}crop@hochkant${index}=${a.breite}:${a.hoehe}:x=${a.x}:y=${a.y},scale=${breite}:${hoehe},setsar=1`;
+  if ((a.bereiche ?? [a]).some((b) => b.ab <= teil.von && b.bis >= teil.bis)) return crop;
+  const normal = flaecheFilter(teil.quelle, masse, "rand", `t${index}`);
+  return `split[basis${index}][crop${index}];[basis${index}]${normal}[rand${index}];` +
+    `[crop${index}]${crop}[nah${index}];[rand${index}][nah${index}]overlay=enable='${ausschnittAktivFilter(a)}',setsar=1`;
+}
+
 /**
  * Schnitt im Filtergraphen: jedes Teil aus seinem Clip herausschneiden, auf die Zielfläche setzen und alle
  * aneinanderhängen – in einem Durchgang mit dem Rest, damit der Pi nur einmal encodieren muss.
  * @param {{datei:string, quelle:{breite:number,hoehe:number,hatTon:boolean}, von:number, bis:number}[]} teile
  * @returns {{eingaben:string[], filter:string[], video:string, ton:string|null}}
  */
-export function schnittFilter(teile, masse, anpassen, { mitTon = true } = {}) {
+export function schnittFilter(teile, masse, anpassen, { mitTon = true, mitBild = true, stereofilter = new Map() } = {}) {
   const eingaben = [...new Set(teile.map((t) => t.datei))];
   const filter = [];
   // Jeder Eingang darf im Graphen nur einmal vorkommen – bei mehreren Teilen aus einem Clip aufteilen
@@ -137,7 +149,7 @@ export function schnittFilter(teile, masse, anpassen, { mitTon = true } = {}) {
     const hatTon = teile.find((t) => t.datei === datei).quelle.hatTon;
     const v = Array.from({ length: anzahl }, (_, k) => `[e${i}v${k}]`);
     const a = Array.from({ length: anzahl }, (_, k) => `[e${i}a${k}]`);
-    if (anzahl > 1) filter.push(`[${i}:v]split=${anzahl}${v.join("")}`);
+    if (anzahl > 1 && mitBild) filter.push(`[${i}:v]split=${anzahl}${v.join("")}`);
     if (anzahl > 1 && mitTon && hatTon) filter.push(`[${i}:a]asplit=${anzahl}${a.join("")}`);
     quellen.set(datei, { v: anzahl > 1 ? v : [`[${i}:v]`], a: anzahl > 1 ? a : [`[${i}:a]`], naechste: 0 });
   });
@@ -147,23 +159,25 @@ export function schnittFilter(teile, masse, anpassen, { mitTon = true } = {}) {
     const n = q.naechste++;
     const von = t.von.toFixed(3);
     const bis = t.bis.toFixed(3);
-    filter.push(`${q.v[n]}setpts=PTS-STARTPTS,trim=start=${von}:end=${bis},setpts=PTS-STARTPTS,` +
-      `${flaecheFilter(t.quelle, masse, anpassen, `t${k}`)},fps=30,format=yuv420p[tv${k}]`);
+    if (mitBild) {
+      const flaeche = t.ausschnitt ? ausschnittFilter(t, masse, k) : flaecheFilter(t.quelle, masse, anpassen, `t${k}`);
+      filter.push(`${q.v[n]}setpts=PTS-STARTPTS,trim=start=${von}:end=${bis},${flaeche},setpts=PTS-STARTPTS,fps=30,format=yuv420p[tv${k}]`);
+    }
     if (mitTon) {
       // Lautstärke je Teil, kurze Blenden an jedem Schnitt gegen Knacken
       const laenge = t.bis - t.von;
       const blende = Math.min(0.02, laenge / 4).toFixed(3);
       const lautstaerke = t.stumm ? 0 : (t.lautstaerke ?? 1);
       filter.push(t.quelle.hatTon
-        ? `${q.a[n]}asetpts=PTS-STARTPTS,atrim=start=${von}:end=${bis},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,` +
+        ? `${q.a[n]}asetpts=PTS-STARTPTS,atrim=start=${von}:end=${bis},asetpts=PTS-STARTPTS,${stereofilter.get(t.datei) ?? ""}aresample=48000,aformat=channel_layouts=stereo,` +
           `volume=${lautstaerke},afade=t=in:d=${blende},afade=t=out:st=${(laenge - Number(blende)).toFixed(3)}:d=${blende}[ta${k}]`
         : `anullsrc=r=48000:cl=stereo,atrim=0:${laenge.toFixed(3)}[ta${k}]`);
     }
-    paare.push(mitTon ? `[tv${k}][ta${k}]` : `[tv${k}]`);
+    paare.push(`${mitBild ? `[tv${k}]` : ""}${mitTon ? `[ta${k}]` : ""}`);
   });
   const mitUebergang = teile.some((t, k) => k > 0 && UEBERGAENGE[t.uebergang?.art]?.xfade);
   if (teile.length > 1 && !mitUebergang) {
-    filter.push(`${paare.join("")}concat=n=${teile.length}:v=1:a=${mitTon ? 1 : 0}[flaeche]${mitTon ? "[geschnitten]" : ""}`);
+    filter.push(`${paare.join("")}concat=n=${teile.length}:v=${Number(mitBild)}:a=${Number(mitTon)}${mitBild ? "[flaeche]" : ""}${mitTon ? "[geschnitten]" : ""}`);
   } else if (teile.length > 1) {
     // Mit Übergängen paarweise: Überblenden (xfade/acrossfade) oder hart aneinanderhängen (concat)
     let v = "tv0";
@@ -177,11 +191,11 @@ export function schnittFilter(teile, masse, anpassen, { mitTon = true } = {}) {
       const aNeu = letzter ? "geschnitten" : `xa${k}`;
       if (xfade) {
         const d = t.uebergang.dauer;
-        filter.push(`[${v}][tv${k}]xfade=transition=${xfade}:duration=${d}:offset=${(laenge - d).toFixed(3)}[${vNeu}]`);
+        if (mitBild) filter.push(`[${v}][tv${k}]xfade=transition=${xfade}:duration=${d}:offset=${(laenge - d).toFixed(3)}[${vNeu}]`);
         if (mitTon) filter.push(`[${a}][ta${k}]acrossfade=d=${d}:c1=tri:c2=tri[${aNeu}]`);
         laenge += t.bis - t.von - d;
       } else {
-        filter.push(`[${v}][tv${k}]concat=n=2:v=1:a=0[${vNeu}]`);
+        if (mitBild) filter.push(`[${v}][tv${k}]concat=n=2:v=1:a=0[${vNeu}]`);
         if (mitTon) filter.push(`[${a}][ta${k}]concat=n=2:v=0:a=1[${aNeu}]`);
         laenge += t.bis - t.von;
       }
@@ -189,7 +203,7 @@ export function schnittFilter(teile, masse, anpassen, { mitTon = true } = {}) {
       a = aNeu;
     }
   } else {
-    filter.push("[tv0]null[flaeche]");
+    if (mitBild) filter.push("[tv0]null[flaeche]");
     if (mitTon) filter.push("[ta0]anull[geschnitten]");
   }
   return { eingaben, filter, video: "flaeche", ton: mitTon ? "geschnitten" : null };
@@ -203,7 +217,7 @@ export function schnittFilter(teile, masse, anpassen, { mitTon = true } = {}) {
  * @param {number} dauer Länge des Videos
  * @param {number} erster Index des ersten eigenen Eingangs
  */
-export function tonspurFilter(spur, quellen, dauer, erster) {
+export function tonspurFilter(spur, quellen, dauer, erster, stereofilter = new Map()) {
   const hoerbar = spur.filter((s) => quellen.get(s.quelle)?.hatTon && s.ab < dauer);
   const dateien = [...new Set(hoerbar.map((s) => s.quelle))];
   const eingaben = dateien.map((q) => ({ datei: quellen.get(q).datei, art: quellen.get(q).art }));
@@ -212,7 +226,8 @@ export function tonspurFilter(spur, quellen, dauer, erster) {
   dateien.forEach((q, i) => {
     const n = hoerbar.filter((s) => s.quelle === q).length;
     const namen = Array.from({ length: n }, (_, k) => `[q${i}s${k}]`);
-    filter.push(n > 1 ? `[${erster + i}:a]asplit=${n}${namen.join("")}` : `[${erster + i}:a]anull${namen[0]}`);
+    const quelle = `[${erster + i}:a]${stereofilter.get(quellen.get(q).datei) ?? ""}`;
+    filter.push(n > 1 ? `${quelle}asplit=${n}${namen.join("")}` : `${quelle}anull${namen[0]}`);
     ausgaenge.set(q, { namen, naechste: 0 });
   });
   const teile = hoerbar.map((s, k) => {
@@ -272,7 +287,7 @@ export async function tonArbeitskopie(datei, ordner) {
  * @returns {{oben:number, unten:number}|null}
  */
 export function bildBand(teile, masse, anpassen = "rand") {
-  if (anpassen === "zuschneiden" || !teile?.length) return null;
+  if (anpassen === "zuschneiden" || !teile?.length || teile.some((t) => t.ausschnitt)) return null;
   const verhaeltnis = teile[0].quelle.breite / teile[0].quelle.hoehe;
   if (teile.some((t) => Math.abs(t.quelle.breite / t.quelle.hoehe - verhaeltnis) > 0.01)) return null;
   if (verhaeltnis <= masse.breite / masse.hoehe + 0.01) return null;
@@ -322,8 +337,8 @@ const helligkeiten = new Map();
  * 30 Sekunden. Für das Logo „auto“: Standbild und fertiges Video kommen so zum selben Ergebnis, und weitere
  * Vorschauen kosten nichts mehr (gemerkt je Schnitt, Format und Bereich).
  */
-export async function bereichHelligkeit({ teile, masse, anpassen, x, y, breite, hoehe }) {
-  const schluessel = JSON.stringify([teile.map((t) => [t.datei, t.von, t.bis]), masse, anpassen, x, y, breite, hoehe]);
+export async function bereichHelligkeit({ teile, masse, anpassen, x, y, breite, hoehe, ordner }) {
+  const schluessel = JSON.stringify([teile.map((t) => [t.datei, t.von, t.bis, t.ausschnitt]), masse, anpassen, x, y, breite, hoehe]);
   if (helligkeiten.has(schluessel)) return helligkeiten.get(schluessel);
   const schnitt = schnittFilter(teile, masse, anpassen, { mitTon: false });
   const args = ["-v", "error"];
@@ -331,11 +346,69 @@ export async function bereichHelligkeit({ teile, masse, anpassen, x, y, breite, 
   const w = Math.max(2, Math.min(breite, masse.breite - x)), h = Math.max(2, Math.min(hoehe, masse.hoehe - y));
   const filter = [...schnitt.filter, `[${schnitt.video}]fps=1,crop=${w}:${h}:${x}:${y},scale=1:1:flags=area,format=gray[hell]`];
   args.push("-filter_complex", filter.join(";"), "-map", "[hell]", "-t", "30", "-f", "rawvideo", "pipe:1");
-  const roh = await ausfuehren("ffmpeg", args, { binaer: true });
+  const roh = await ausfuehren("ffmpeg", args, { binaer: true, cwd: ordner });
   const wert = roh.length ? roh.reduce((a, b) => a + b, 0) / roh.length : 0;
   if (helligkeiten.size > 200) helligkeiten.delete(helligkeiten.keys().next().value);
   helligkeiten.set(schluessel, wert);
   return wert;
+}
+
+// Sprachfilter und Grenzwerte für stumme Stereoseiten aus dem Stadtrat Social Bot.
+const SPRACH_FILTER = "highpass=f=70,afftdn=nr=4:nf=-55:tn=1,acompressor=threshold=0.125:ratio=1.5:attack=20:release=250:makeup=1";
+const LAUTNORM = "loudnorm=I=-16:TP=-1.5:LRA=11";
+
+function messungLesen(text) {
+  const treffer=text.match(/\{\s*"input_i"[\s\S]*?\}/g);
+  if (!treffer?.length) throw new Error("Lautstärkemessung konnte nicht gelesen werden.");
+  const m=JSON.parse(treffer.at(-1));
+  if (m.input_i === "-inf") return null;
+  for (const k of ["input_i", "input_tp", "input_lra", "input_thresh", "target_offset"]) {
+    if (!Number.isFinite(Number(m[k]))) throw new Error("Ungültige Lautstärkemessung.");
+  }
+  return m;
+}
+function stummerKanalQuelle(text) {
+  const pegel = [];
+  let kanal = null;
+  for (const zeile of text.split(/\r?\n/)) {
+    const nummer = zeile.match(/\bChannel:\s*([12])\s*$/);
+    if (nummer) {
+      kanal = {};
+      pegel[Number(nummer[1]) - 1] = kanal;
+    } else if (/\bOverall\s*$/.test(zeile)) {
+      kanal = null;
+    } else {
+      const wert = zeile.match(/\b(Peak|RMS) level dB:\s*(\S+)/);
+      if (kanal && wert) kanal[wert[1]] = wert[2] === "-inf" ? -Infinity : Number(wert[2]);
+    }
+  }
+  for (const i of [0, 1]) {
+    const laut = pegel[i], leise = pegel[1 - i];
+    // RMS und Spitzenwert: Eine leise Stimme oder ein sporadisch belegter Kanal bleibt erhalten.
+    if (laut?.RMS >= -45 && laut.Peak >= -30 &&
+        leise?.RMS <= -65 && leise.Peak <= -35 && laut.RMS - leise.RMS >= 35) return i;
+  }
+  return null;
+}
+
+async function stereoFilter(datei, art) {
+  const kanale = await ausfuehren("ffprobe", ["-v", "error", "-select_streams", "a:0",
+    "-show_entries", "stream=channels", "-of", "csv=p=0", ...eingang(datei, art)]);
+  if (Number(kanale) !== 2) return "";
+  const pegel = await ausfuehren("ffmpeg", ["-hide_banner", "-nostats", ...eingang(datei, art), "-map", "0:a:0",
+    "-af", "astats=metadata=0:reset=0", "-f", "null", "-"], { stderr: true });
+  const quelle = stummerKanalQuelle(pegel);
+  return quelle === null ? "" : `pan=stereo|c0=c${quelle}|c1=c${quelle},`;
+}
+
+async function lautnormMessen(args, filter, ton) {
+  const messung = await ausfuehren("ffmpeg", ["-hide_banner", "-nostats", ...args,
+    "-filter_complex", [...filter, `[${ton}]${LAUTNORM}:print_format=json[messung]`].join(";"),
+    "-map", "[messung]", "-f", "null", "-"], { stderr: true });
+  const m = messungLesen(messung);
+  if (!m) return "anull";
+  return `${LAUTNORM}:measured_I=${Number(m.input_i)}:measured_TP=${Number(m.input_tp)}:` +
+    `measured_LRA=${Number(m.input_lra)}:measured_thresh=${Number(m.input_thresh)}:offset=${Number(m.target_offset)}:linear=true,aresample=48000`;
 }
 
 /**
@@ -354,25 +427,88 @@ export async function bereichHelligkeit({ teile, masse, anpassen, x, y, breite, 
  * @param {object} o.video config.video
  * @param {number} [o.standbild] statt des Videos nur ein JPEG dieser Sekunde (ohne Titelkarte, Abspann, Ton)
  */
-export async function renderArgs({ teile, eingabe, quelle, ausgabe, e, schema, logo, ass, fontsDir, zeiten, video, standbild, tonspur = null, tonquellen = null }) {
+export async function renderArgs({ teile, eingabe, quelle, ausgabe, e, schema, logo, ass, fontsDir, zeiten, video, standbild, tonspur = null, tonquellen = null, tonAnalysen = null }) {
   teile ??= [{ datei: eingabe, quelle, von: 0, bis: Math.max(0.1, quelle.dauer) }];
   const ordner = path.dirname(ausgabe);
   const masse = zielMasse(e.format, teile[0].quelle);
+  teile = await Promise.all(teile.map(async (t, index) => {
+    if (!t.ausschnitt?.punkte) return t;
+    const name = path.basename(ausgabe).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const ausschnittDatei = `${name}-crop-${index}.cmd`;
+    await fs.writeFile(path.join(ordner, ausschnittDatei), ausschnittKommandos(t.ausschnitt, index));
+    return { ...t, ausschnittDatei };
+  }));
   const dauer = Math.max(0.1, schnittDauer(teile));
   const mitTon = standbild === undefined;
+  const ton = e.ton ?? {};
+  const stereo = new Map();
+  if (mitTon && ton.kanaele) {
+    const hoerbar = tonspur
+      ? tonspur.map((t) => tonquellen.get(t.quelle)).filter((q) => q?.hatTon)
+      : teile.filter((t) => t.quelle.hatTon).map((t) => ({ datei: t.datei, art: "video" }));
+    for (const { datei, art } of hoerbar) {
+      if (stereo.has(datei)) continue;
+      if (!tonAnalysen?.has(datei)) {
+        const filter = await stereoFilter(datei, art);
+        tonAnalysen?.set(datei, filter);
+        stereo.set(datei, filter);
+      } else {
+        stereo.set(datei, tonAnalysen.get(datei));
+      }
+    }
+  }
   // Gelöster Ton: das Bild ohne Ton schneiden, der Ton kommt aus der Tonspur
-  const schnitt = schnittFilter(teile, masse, e.anpassen, { mitTon: mitTon && !tonspur });
+  const schnitt = schnittFilter(teile, masse, e.anpassen, { mitTon: mitTon && !tonspur, stereofilter: stereo });
   const args = ["-y", "-v", "error"];
   for (const d of schnitt.eingaben) args.push(...eingang(d));
   const filter = [...schnitt.filter];
   let eingang_ = schnitt.eingaben.length;
   if (mitTon && tonspur) {
-    const t = tonspurFilter(tonspur, tonquellen, dauer, eingang_);
+    const t = tonspurFilter(tonspur, tonquellen, dauer, eingang_, stereo);
     for (const d of t.eingaben) args.push(...eingang(d.datei, d.art));
     eingang_ += t.eingaben.length;
     filter.push(...t.filter);
     schnitt.ton = t.ton;
   }
+  // Ton nach dem Schnitt: Rauschminderung, Musik (unter Sprache leiser), Lautheit angleichen
+  if (mitTon) {
+    let t = schnitt.ton;
+    const tonFilter = [];
+    if (ton.rauschen) {
+      tonFilter.push(`[${t}]${SPRACH_FILTER}[entrauscht]`);
+      t = "entrauscht";
+    }
+    if (ton.musik?.datei) {
+      const m = ton.musik;
+      args.push("-stream_loop", "-1", ...eingang(m.datei, "ton"));
+      const i = eingang_++;
+      const aus = Math.min(2, dauer / 3);
+      tonFilter.push(`[${i}:a]atrim=start=${(m.ab ?? 0).toFixed(3)},asetpts=PTS-STARTPTS,atrim=0:${dauer.toFixed(3)},aresample=48000,aformat=channel_layouts=stereo,` +
+        `volume=${m.lautstaerke ?? 0.25},afade=t=in:d=${Math.min(1, dauer / 4).toFixed(2)},afade=t=out:st=${(dauer - aus).toFixed(3)}:d=${aus.toFixed(2)}[musik]`);
+      if (m.ducking !== false) {
+        tonFilter.push(`[${t}]asplit[stimme][steuer]`, "[musik][steuer]sidechaincompress=threshold=0.015:ratio=8:attack=30:release=500[geduckt]");
+        tonFilter.push("[stimme][geduckt]amix=inputs=2:duration=first:normalize=0[gemischt]");
+      } else {
+        tonFilter.push(`[${t}][musik]amix=inputs=2:duration=first:normalize=0[gemischt]`);
+      }
+      t = "gemischt";
+    }
+    if (ton.angleichen !== false) {
+      let normalisierung = `${LAUTNORM},aresample=48000`;
+      if (tonAnalysen) {
+        if (!tonAnalysen.has("lautnorm")) {
+          const grundton = tonspur ? filter.slice(schnitt.filter.length)
+            : schnittFilter(teile, masse, e.anpassen, { mitBild: false, stereofilter: stereo }).filter;
+          tonAnalysen.set("lautnorm", await lautnormMessen(args.slice(3), [...grundton, ...tonFilter], t));
+        }
+        normalisierung = tonAnalysen.get("lautnorm");
+      }
+      tonFilter.push(`[${t}]${normalisierung}[angeglichen]`);
+      t = "angeglichen";
+    }
+    filter.push(...tonFilter, `[${t}]anull[ton]`);
+  }
+
   const bild = async (name, png, loop = null) => {
     const datei = path.join(ordner, name);
     await fs.writeFile(datei, png);
@@ -384,7 +520,7 @@ export async function renderArgs({ teile, eingabe, quelle, ausgabe, e, schema, l
   const band = bildBand(teile, masse, e.anpassen);
 
   if (ass) {
-    filter.push(`[${letzte}]ass=${path.basename(ass)}:fontsdir=${fontsDir.replace(/[\\:']/g, "\\$&")}[sub]`);
+    filter.push(`[${letzte}]ass=${path.relative(ordner, ass)}:fontsdir=${fontsDir.replace(/[\\:']/g, "\\$&")}[sub]`);
     letzte = "sub";
   }
 
@@ -400,7 +536,7 @@ export async function renderArgs({ teile, eingabe, quelle, ausgabe, e, schema, l
     }
     // „auto“: Ist der Grund hinter dem Logo hell, kommt das dunkle Logo (Maße bleiben gleich)
     if (o.stil === "auto") {
-      const wert = await bereichHelligkeit({ teile, masse, anpassen: e.anpassen, x, y, breite: g.breite, hoehe: g.hoehe }).catch(() => 0);
+      const wert = await bereichHelligkeit({ teile, masse, anpassen: e.anpassen, x, y, breite: g.breite, hoehe: g.hoehe, ordner }).catch(() => 0);
       if (wert >= HELL_AB) g = await logoPlakette({ ...o, hell: true });
     }
     if (g.glas) {
@@ -451,37 +587,6 @@ export async function renderArgs({ teile, eingabe, quelle, ausgabe, e, schema, l
   const vorne = await karte("titelkarte", e.titelkarte, zeiten.titelkarte);
   const hinten = await karte("abspann", e.abspannAn ? (e.abspann ?? { claim: e.abspannText }) : null, zeiten.abspann);
 
-  // Ton nach dem Schnitt: Rauschminderung, Musik (unter Sprache leiser), Lautheit angleichen
-  if (mitTon) {
-    const ton = e.ton ?? {};
-    let t = schnitt.ton;
-    if (ton.rauschen) {
-      filter.push(`[${t}]afftdn=nr=12:nf=-40[entrauscht]`);
-      t = "entrauscht";
-    }
-    if (ton.musik?.datei) {
-      const m = ton.musik;
-      args.push("-stream_loop", "-1", ...eingang(m.datei, "ton"));
-      const i = eingang_++;
-      const aus = Math.min(2, dauer / 3);
-      filter.push(`[${i}:a]atrim=start=${(m.ab ?? 0).toFixed(3)},asetpts=PTS-STARTPTS,atrim=0:${dauer.toFixed(3)},aresample=48000,aformat=channel_layouts=stereo,` +
-        `volume=${m.lautstaerke ?? 0.25},afade=t=in:d=${Math.min(1, dauer / 4).toFixed(2)},afade=t=out:st=${(dauer - aus).toFixed(3)}:d=${aus.toFixed(2)}[musik]`);
-      if (m.ducking !== false) {
-        filter.push(`[${t}]asplit[stimme][steuer]`, "[musik][steuer]sidechaincompress=threshold=0.015:ratio=8:attack=30:release=500[geduckt]");
-        filter.push("[stimme][geduckt]amix=inputs=2:duration=first:normalize=0[gemischt]");
-      } else {
-        filter.push(`[${t}][musik]amix=inputs=2:duration=first:normalize=0[gemischt]`);
-      }
-      t = "gemischt";
-    }
-    if (ton.angleichen !== false) {
-      // Social Media: um -14 bis -16 LUFS; einmal durch, ohne zweiten Messlauf
-      filter.push(`[${t}]loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[angeglichen]`);
-      t = "angeglichen";
-    }
-    filter.push(`[${t}]anull[ton]`);
-  }
-
   if (standbild !== undefined) {
     filter.push(`[${letzte}]format=yuvj420p[v]`);
     args.push("-filter_complex", filter.join(";"), "-map", "[v]", "-ss", String(standbild), "-frames:v", "1", "-q:v", "3", ausgabe);
@@ -505,7 +610,7 @@ export async function renderArgs({ teile, eingabe, quelle, ausgabe, e, schema, l
 }
 
 export async function rendern(o) {
-  const { args, masse } = await renderArgs(o);
+  const { args, masse } = await renderArgs({ ...o, tonAnalysen: o.tonAnalysen ?? new Map() });
   await ausfuehren("ffmpeg", args, { cwd: path.dirname(o.ausgabe) });
   return masse;
 }

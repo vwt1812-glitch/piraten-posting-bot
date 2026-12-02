@@ -148,10 +148,11 @@ export function formatMenu(a) {
   const e = a.e;
   if (a.art === "video") {
     return {
-      text: "<b>📐 Format</b>\nPasst das Video nicht genau hinein, wird es mit unscharfem Rand aufgefüllt oder zugeschnitten.",
+      text: "<b>📐 Format</b>\nPasst das Video nicht genau hinein, wird es mit unscharfem Rand aufgefüllt oder zugeschnitten. Für 9:16 gibt es auch die automatische Ausschnittwahl.",
       knoepfe: [
         ...Object.entries(FORMATE).map(([id, f]) => [k(a, "f", `${e.format === id ? "● " : ""}${f.titel}`, id)]),
-        [k(a, "anpassen", e.anpassen === "zuschneiden" ? "✂️ Zuschneiden (umschalten: Rand)" : "🌫️ Unscharfer Rand (umschalten: Zuschneiden)")],
+        [k(a, "anpassen", e.anpassen === "zuschneiden" ? "✂️ Mittig zuschneiden" : e.anpassen === "auto" && e.format === "9:16" ? "🙂 Automatischer Ausschnitt" : "🌫️ Unscharfer Rand")],
+        ...(e.hochkant || e.story ? [[k(a, "hkb", e.hochkantGanzesBild ? "📲 9:16-Zweitfassung: Ganzes Bild" : "📲 9:16-Zweitfassung: Automatischer Ausschnitt")]] : []),
         zurueck(a),
       ],
     };
@@ -220,7 +221,8 @@ export function tonMenu(a) {
   const ton = a.e.ton ?? {};
   const knoepfe = [
     [k(a, "ta", `📏 Lautstärke angleichen: ${anAus(ton.angleichen !== false)}`)],
-    [k(a, "tr", `🌬️ Rauschminderung: ${anAus(ton.rauschen)}`)],
+    [k(a, "tr", `🎙️ Sprache verbessern: ${anAus(ton.rauschen)}`)],
+    [k(a, "tk", `🎧 Stumme Stereoseite reparieren: ${anAus(ton.kanaele)}`)],
   ];
   if (ton.musik) {
     knoepfe.push([k(a, "tm", `🔉 Musik: ${stufe(ton.musik.lautstaerke ?? 0.25)}`), k(a, "td", `🗣️ Unter Sprache leiser: ${anAus(ton.musik.ducking !== false)}`)]);
@@ -232,7 +234,7 @@ export function tonMenu(a) {
   return {
     text: [
       "<b>🔊 Ton</b>",
-      "„Angleichen“ bringt die Lautstärke auf das Niveau von Instagram & Co., die Rauschminderung dämpft Wind und Rauschen.",
+      "„Angleichen“ misst die fertige Tonmischung und normalisiert sie auf −16 LUFS. Der Sprachfilter dämpft Rauschen und gleicht Pegelspitzen sanft aus.",
       ton.musik ? `🎵 ${html(ton.musik.name)} – läuft in Schleife unter dem Video, wird leiser, wenn gesprochen wird.` : "Hintergrundmusik: einfach eine Audiodatei schicken (z. B. MP3). Achtet auf die Rechte!",
       "Schneiden und Lautstärke einzelner Stellen: im Browser.",
     ].join("\n"),
